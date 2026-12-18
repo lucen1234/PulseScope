@@ -34,16 +34,17 @@ Für das Handy gibt es PulseScope als eigene Android-App (ab Android 8.0). Sie z
 
 - **Mikrofon**: Das Visual reagiert auf das, was das Handy hört (z. B. Musik von einer Box). Tippe auf **Mikrofon** und erlaube den Zugriff.
 - **Musik öffnen**: Wähle eine Audiodatei vom Handy (MP3, AAC, FLAC, WAV, OGG …). Die App spielt den Song ab, und das Visual reagiert direkt auf die Musik. Mit **Pause**, **Weiter** und **Schließen** steuerst du die Wiedergabe.
+- **Aufnahme und Video-Export**: Tippe auf **Aufnahme**, während das Mikrofon oder ein Song läuft. Danach tippst du auf **Video exportieren**. Die App rendert die Aufnahme mit dem Visual und speichert sie als MP4. Das geht ohne FFmpeg, weil die App die eingebauten Video- und Audio-Encoder von Android nutzt (H.264 und AAC, 1280 × 720 Pixel, 30 Bilder pro Sekunde). Die Aufnahme ist auf 2 Minuten begrenzt. Der Export läuft im Hintergrund; lass die App dabei geöffnet. Das Video landet unter **Filme/PulseScope** und erscheint in der Galerie (ab Android 10); auf älteren Versionen liegt es im Ordner `Android/data/com.pulsescope.visualizer/files/Movies`.
 
 ### APK installieren
 
-1. Lade im Reiter **Releases** die Datei `PulseScope-Android-1.0.0.apk` herunter (falls nicht vorhanden: Tab **Actions** → Workflow **Build PulseScope Android** → Artifact **PulseScope-Android-APK**).
+1. Lade im Reiter **Releases** die Datei `PulseScope-Android-1.1.0.apk` herunter (falls nicht vorhanden: Tab **Actions** → Workflow **Build PulseScope Android** → Artifact **PulseScope-Android-APK**).
 2. Öffne die APK auf dem Handy. Erlaube bei Nachfrage „Unbekannte Apps installieren“ für den Dateimanager bzw. Browser.
 3. Installiere die App und öffne **PulseScope**.
 
 Hinweis: Die APK ist mit einem Debug-Schlüssel signiert. Für den täglichen Gebrauch reicht das; für eine Veröffentlichung im Play Store bräuchte man einen eigenen Release-Schlüssel.
 
-Der Video-Export (MP4 über FFmpeg) ist bisher nur im Windows-VST3-Plugin enthalten. Die Android-App ist ein Live-Visualizer; Export auf dem Handy ist noch nicht eingebaut.
+Der Video-Export der Android-App braucht kein FFmpeg und keine Zusatz-Apps. Auf dem Desktop exportiert das Plugin weiterhin über FFmpeg in 1920 × 1080; auf dem Handy sind es 1280 × 720.
 
 ### App selbst bauen
 
@@ -168,7 +169,7 @@ src/PluginProcessor.*  VST3-Prozessor, Aufnahme-Puffer, Live-Ringpuffer
 src/PluginEditor.*     Oberfläche mit Vorschau und Steuerung
 src/UiFonts.h          Eingebettete Schrift Chakra Petch
 tools/HeadlessDemo.cpp Demo-Renderer ohne DAW (Synthese in tools/DemoSynth.h)
-android/               Android-App (Kotlin): Visual-Engine, Audio-Analyse, Mikrofon und Datei-Wiedergabe
+android/               Android-App (Kotlin): Visual-Engine, Audio-Analyse, Mikrofon, Datei-Wiedergabe, Aufnahme und MP4-Export
 android/app/src/test/  JVM-Unit-Tests für die Audio-Analyse
 .github/workflows/     Automatischer Build für Windows, macOS, Linux und Android
 ```
