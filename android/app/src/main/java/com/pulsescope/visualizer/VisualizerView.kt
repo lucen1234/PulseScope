@@ -21,6 +21,9 @@ class VisualizerView(context: Context, private val ring: AudioRing) : View(conte
     var bottomInsetPx = 0f
     var topInsetPx = 0f
 
+    /** Called after every drawn frame on the UI thread (used for live recording status). */
+    var onFrame: (() -> Unit)? = null
+
     fun start() {
         if (!running) {
             running = true
@@ -52,6 +55,8 @@ class VisualizerView(context: Context, private val ring: AudioRing) : View(conte
         val usableHeight = (height - topInsetPx - bottomInsetPx).coerceAtLeast(1f)
         val centerY = topInsetPx + usableHeight * 0.5f
         engine.render(canvas, width, height, centerY)
+
+        onFrame?.invoke()
 
         if (running) postInvalidateOnAnimation()
     }
