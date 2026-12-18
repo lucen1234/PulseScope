@@ -16,6 +16,7 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.TypedValue
 import android.view.Gravity
@@ -27,12 +28,13 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.roundToInt
 
 /**
- * PulseScope for Android: live audio-reactive visualizer.
- * Use the microphone or pick a song from the phone. Same analyzer and visual
- * engine as the PulseScope VST3 plugin for FL Studio.
+ * PulseScope for Android: live audio-reactive visualizer with recording and
+ * MP4 video export. Use the microphone or pick a song from the phone. Same
+ * analyzer and visual engine as the PulseScope VST3 plugin for FL Studio.
  */
 class MainActivity : Activity() {
 
@@ -45,6 +47,8 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var micButton: TextView
     private lateinit var openButton: TextView
+    private lateinit var recordButton: TextView
+    private lateinit var exportButton: TextView
     private lateinit var trackRow: LinearLayout
     private lateinit var trackNameView: TextView
     private lateinit var trackTimeView: TextView
@@ -53,6 +57,7 @@ class MainActivity : Activity() {
 
     private val ring = AudioRing()
     private val micSource = MicSource(ring)
+    private val audioRecorder = AudioRecorder()
     private lateinit var filePlayer: AudioFilePlayer
 
     private var mode = Mode.NONE
@@ -60,8 +65,15 @@ class MainActivity : Activity() {
     private var currentName: String = ""
     private var trackDurationMs = 0L
     private var fileFinished = false
+    private var fileReady = false
+    private var activeSampleRate = 48000
     private var pendingMicStart = false
     private var customStatus: String? = null
+
+    private var recordingUiActive = false
+    private var lastRecUiAt = 0L
+    private var exporting = false
+    private var exportProgress = 0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +82,8 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         setupFullscreen()
+
+        ring.recorder = audioRecorder
 
         filePlayer = AudioFilePlayer(applicationContext, ring) { event ->
             runOnUiThread { handlePlayerEvent(event) }
@@ -98,6 +112,8 @@ class MainActivity : Activity() {
             visualizerView.bottomInsetPx = (bottomPanel.height + dp(22)).toFloat()
         }
 
+        visualizerView.onFrame = { onVisualFrame() }
+
         setContentView(root)
         updateUi()
     }
@@ -109,6 +125,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         visualizerView.stop()
+        stopRecordingInternal()
         if (mode == Mode.MIC) {
             stopMicInternal()
             mode = Mode.NONE
@@ -122,6 +139,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopRecordingInternal()
         micSource.stop()
         filePlayer.stop()
         super.onDestroy()
@@ -255,8 +273,8 @@ class MainActivity : Activity() {
         })
         panel.addView(trackRow)
 
-        // Main buttons.
-        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        // Source buttons: microphone and music file.
+        val sourceButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
         micButton = TextView(this).apply {
             isClickable = true
@@ -273,11 +291,36 @@ class MainActivity : Activity() {
             includeFontPadding = false
             setOnClickListener { onOpenClicked() }
         }
-        buttons.addView(micButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        buttons.addView(openButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        sourceButtons.addView(micButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        sourceButtons.addView(openButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(10)
         })
-        panel.addView(buttons)
+        panel.addView(sourceButtons)
+
+        // Recording and video export row.
+        val actionButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        recordButton = TextView(this).apply {
+            isClickable = true
+            isFocusable = true
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setOnClickListener { onRecordClicked() }
+        }
+        exportButton = TextView(this).apply {
+            isClickable = true
+            isFocusable = true
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setOnClickListener { onExportClicked() }
+        }
+        actionButtons.addView(recordButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actionButtons.addView(exportButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(10)
+        })
+        panel.addView(actionButtons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
 
         // Footer status row.
         val footer = LinearLayout(this).apply {
@@ -311,10 +354,10 @@ class MainActivity : Activity() {
     private fun applyPrimary(tv: TextView, label: String, small: Boolean = false) {
         tv.text = label
         tv.setTextColor(0xFF050A18.toInt())
-        tv.textSize = if (small) 12.5f else 15f
+        tv.textSize = if (small) 12.5f else 14.5f
         tv.letterSpacing = 0.02f
         tv.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        tv.setPadding(dp(if (small) 14 else 16), dp(if (small) 8 else 14), dp(if (small) 14 else 16), dp(if (small) 8 else 14))
+        tv.setPadding(dp(if (small) 14 else 12), dp(if (small) 8 else 13), dp(if (small) 14 else 12), dp(if (small) 8 else 13))
         val bg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xFF2AE5FF.toInt(), 0xFF8B5CFF.toInt())).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(13).toFloat()
@@ -322,13 +365,40 @@ class MainActivity : Activity() {
         tv.background = ripple(bg)
     }
 
-    private fun applyRecord(tv: TextView, active: Boolean) {
-        tv.text = if (active) "■ Mikrofon stoppen" else "● Mikrofon"
+    private fun applyPrimaryDisabled(tv: TextView, label: String) {
+        tv.text = label
+        tv.setTextColor(0xFF566080.toInt())
         tv.textSize = 14.5f
         tv.letterSpacing = 0.02f
         tv.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        tv.setPadding(dp(14), dp(13), dp(14), dp(13))
+        tv.setPadding(dp(12), dp(13), dp(12), dp(13))
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(13).toFloat()
+            setColor(0xFF171C30.toInt())
+            setStroke(dp(1), 0x0FFFFFFF)
+        }
+        tv.background = bg
+    }
+
+    private fun applyRecord(tv: TextView, active: Boolean, enabled: Boolean = true) {
+        tv.text = if (active) "■ Aufnahme stoppen" else "● Aufnahme"
+        tv.textSize = 14.5f
+        tv.letterSpacing = 0.02f
+        tv.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        tv.setPadding(dp(12), dp(13), dp(12), dp(13))
         val bg: GradientDrawable
+        if (!enabled) {
+            bg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(13).toFloat()
+                setColor(0xFF151A2C.toInt())
+                setStroke(dp(1), 0x0FFFFFFF)
+            }
+            tv.setTextColor(0xFF566080.toInt())
+            tv.background = bg
+            return
+        }
         if (active) {
             bg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xFFFF3D68.toInt(), 0xFFFF7A45.toInt())).apply {
                 shape = GradientDrawable.RECTANGLE
@@ -402,35 +472,64 @@ class MainActivity : Activity() {
     // State
     // -------------------------------------------------------------------------
 
+    private fun recordingStatusText(): String =
+        "Aufnahme läuft – ${formatTime(audioRecorder.durationMs())} / 2:00"
+
     private fun updateUi() {
+        if (recordingUiActive && !audioRecorder.isRecording) {
+            recordingUiActive = false
+            if (audioRecorder.limitReached) customStatus = "Aufnahme-Limit erreicht (2:00)."
+        }
+
+        val recording = audioRecorder.isRecording
+        val hasRecording = audioRecorder.hasRecording
         val showTrack = mode == Mode.FILE && currentUri != null
         trackRow.visibility = if (showTrack) View.VISIBLE else View.GONE
 
-        when (mode) {
-            Mode.MIC -> {
-                setChip("MIKROFON AKTIV", 0xFFFFB8C4.toInt(), 0xFFFF4D6D.toInt(), 0x30FF3D68, 0x8CFF4D6D.toInt())
-                statusText.text = customStatus ?: "Mikrofon aktiv – spiele Musik ab."
-            }
-            Mode.FILE -> {
-                if (fileFinished) {
-                    setChip("WIEDERGABE ENDE", 0xFFC7D0EA.toInt(), 0xFF8B78FF.toInt(), 0x14FFFFFF, 0x26FFFFFF)
-                    statusText.text = customStatus ?: "Wiedergabe beendet."
-                } else if (filePlayer.isPaused) {
-                    setChip("PAUSE", 0xFFD6CCFF.toInt(), 0xFF8B78FF.toInt(), 0x258B5CFF, 0x668B5CFF)
-                    statusText.text = customStatus ?: "Pausiert – tippe auf Weiter."
-                } else {
-                    setChip("MUSIK LÄUFT", 0xFFBEECDD.toInt(), 0xFF3DF5A5.toInt(), 0x14FFFFFF, 0x26FFFFFF)
-                    statusText.text = customStatus ?: "Musik läuft – das Visual reagiert auf den Song."
+        if (exporting) {
+            setChip("EXPORT LÄUFT", 0xFFBEECDD.toInt(), 0xFF2EE7FF.toInt(), 0x14FFFFFF, 0x26FFFFFF)
+            statusText.text = "Video wird gerendert … ${(exportProgress * 100f).roundToInt().coerceIn(0, 100)} %"
+        } else if (recording) {
+            setChip("AUFNAHME", 0xFFFFB8C4.toInt(), 0xFFFF4D6D.toInt(), 0x30FF3D68, 0x8CFF4D6D.toInt())
+            statusText.text = recordingStatusText()
+        } else {
+            when (mode) {
+                Mode.MIC -> {
+                    setChip("MIKROFON AKTIV", 0xFFFFB8C4.toInt(), 0xFFFF4D6D.toInt(), 0x30FF3D68, 0x8CFF4D6D.toInt())
+                    statusText.text = customStatus ?: "Mikrofon aktiv – spiele Musik ab."
                 }
-            }
-            Mode.NONE -> {
-                setChip("BEREIT", 0xFFC7D0EA.toInt(), 0xFF2EE7FF.toInt(), 0x14FFFFFF, 0x26FFFFFF)
-                statusText.text = customStatus ?: "So geht's: Mikrofon starten oder Musik öffnen."
+                Mode.FILE -> {
+                    if (fileFinished) {
+                        setChip("WIEDERGABE ENDE", 0xFFC7D0EA.toInt(), 0xFF8B78FF.toInt(), 0x14FFFFFF, 0x26FFFFFF)
+                        statusText.text = customStatus ?: recordingHint(hasRecording) ?: "Wiedergabe beendet."
+                    } else if (filePlayer.isPaused) {
+                        setChip("PAUSE", 0xFFD6CCFF.toInt(), 0xFF8B78FF.toInt(), 0x258B5CFF, 0x668B5CFF)
+                        statusText.text = customStatus ?: recordingHint(hasRecording) ?: "Pausiert – tippe auf Weiter."
+                    } else {
+                        setChip("MUSIK LÄUFT", 0xFFBEECDD.toInt(), 0xFF3DF5A5.toInt(), 0x14FFFFFF, 0x26FFFFFF)
+                        statusText.text = customStatus ?: "Musik läuft – das Visual reagiert auf den Song."
+                    }
+                }
+                Mode.NONE -> {
+                    if (hasRecording) {
+                        setChip("AUFNAHME BEREIT", 0xFFBEECDD.toInt(), 0xFF3DF5A5.toInt(), 0x14FFFFFF, 0x26FFFFFF)
+                        statusText.text = customStatus ?: recordingHint(hasRecording) ?: "Aufnahme bereit."
+                    } else {
+                        setChip("BEREIT", 0xFFC7D0EA.toInt(), 0xFF2EE7FF.toInt(), 0x14FFFFFF, 0x26FFFFFF)
+                        statusText.text = customStatus ?: "So geht's: Mikrofon starten oder Musik öffnen."
+                    }
+                }
             }
         }
 
-        applyRecord(micButton, mode == Mode.MIC)
-        applyPrimary(openButton, "Musik öffnen")
+        applyRecord(recordButton, recording, enabled = !exporting)
+        if (exporting) {
+            applyPrimary(exportButton, "Export läuft …")
+        } else if (hasRecording && !recording) {
+            applyPrimary(exportButton, "Video exportieren")
+        } else {
+            applyPrimaryDisabled(exportButton, "Video exportieren")
+        }
 
         if (showTrack) {
             applyNeutral(pauseButton, if (fileFinished) "Nochmal" else if (filePlayer.isPaused) "Weiter" else "Pause", small = true)
@@ -439,9 +538,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun recordingHint(hasRecording: Boolean): String? =
+        if (hasRecording && !exporting) "Aufnahme bereit: ${formatTime(audioRecorder.durationMs())} – tippe auf Video exportieren." else null
+
     private fun setErrorStatus(message: String) {
         customStatus = message
         updateUi()
+    }
+
+    /** Called on the UI thread after every visualizer frame. */
+    private fun onVisualFrame() {
+        if (audioRecorder.isRecording) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastRecUiAt >= 100L) {
+                lastRecUiAt = now
+                if (!exporting) statusText.text = recordingStatusText()
+            }
+        } else if (recordingUiActive) {
+            recordingUiActive = false
+            if (audioRecorder.limitReached) customStatus = "Aufnahme-Limit erreicht (2:00)."
+            updateUi()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -449,8 +566,10 @@ class MainActivity : Activity() {
     // -------------------------------------------------------------------------
 
     private fun onMicClicked() {
+        if (exporting) return
         customStatus = null
         if (mode == Mode.MIC) {
+            stopRecordingInternal()
             stopMicInternal()
             mode = Mode.NONE
             updateUi()
@@ -479,6 +598,7 @@ class MainActivity : Activity() {
     }
 
     private fun startMic() {
+        stopRecordingInternal()
         if (mode == Mode.FILE) stopFileInternal()
         ring.reset()
         if (!micSource.start()) {
@@ -486,6 +606,7 @@ class MainActivity : Activity() {
             return
         }
         mode = Mode.MIC
+        activeSampleRate = micSource.sampleRate
         visualizerView.prepareAudio(micSource.sampleRate)
         updateUi()
     }
@@ -500,6 +621,7 @@ class MainActivity : Activity() {
     // -------------------------------------------------------------------------
 
     private fun onOpenClicked() {
+        if (exporting) return
         customStatus = null
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -529,6 +651,8 @@ class MainActivity : Activity() {
     }
 
     private fun startFile(uri: Uri) {
+        if (exporting) return
+        stopRecordingInternal()
         if (mode == Mode.MIC) stopMicInternal()
         filePlayer.stop()
         ring.reset()
@@ -536,6 +660,7 @@ class MainActivity : Activity() {
         currentName = displayName(uri)
         trackDurationMs = 0L
         fileFinished = false
+        fileReady = false
         customStatus = null
         mode = Mode.FILE
         trackTimeView.text = "LÄDT …"
@@ -547,6 +672,8 @@ class MainActivity : Activity() {
         when (event) {
             is AudioFilePlayer.Event.Ready -> {
                 trackDurationMs = event.durationMs
+                activeSampleRate = event.sampleRate
+                fileReady = true
                 visualizerView.prepareAudio(event.sampleRate)
                 updateTrackTime(0L)
                 updateUi()
@@ -555,13 +682,16 @@ class MainActivity : Activity() {
                 if (mode == Mode.FILE && !fileFinished) updateTrackTime(event.positionMs)
             }
             is AudioFilePlayer.Event.Finished -> {
+                stopRecordingInternal()
                 if (event.durationMs > 0L) trackDurationMs = event.durationMs
                 fileFinished = true
+                fileReady = false
                 ring.reset()
                 updateTrackTime(trackDurationMs)
                 updateUi()
             }
             is AudioFilePlayer.Event.Failed -> {
+                stopRecordingInternal()
                 val message = event.message
                 stopFileInternal()
                 mode = Mode.NONE
@@ -576,6 +706,7 @@ class MainActivity : Activity() {
     }
 
     private fun onPauseClicked() {
+        if (exporting) return
         if (mode != Mode.FILE || currentUri == null) return
 
         if (fileFinished) {
@@ -587,6 +718,7 @@ class MainActivity : Activity() {
         if (filePlayer.isPaused) {
             filePlayer.resume()
         } else {
+            stopRecordingInternal()
             filePlayer.pause()
             ring.reset()
         }
@@ -594,6 +726,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopFile() {
+        if (exporting) return
+        stopRecordingInternal()
         stopFileInternal()
         mode = Mode.NONE
         updateUi()
@@ -604,6 +738,7 @@ class MainActivity : Activity() {
         ring.reset()
         currentUri = null
         fileFinished = false
+        fileReady = false
         trackDurationMs = 0L
     }
 
@@ -623,11 +758,88 @@ class MainActivity : Activity() {
         return name
     }
 
+    // -------------------------------------------------------------------------
+    // Recording and video export
+    // -------------------------------------------------------------------------
+
+    private fun canRecordNow(): Boolean = when (mode) {
+        Mode.MIC -> true
+        Mode.FILE -> fileReady && !filePlayer.isPaused && !fileFinished
+        else -> false
+    }
+
+    private fun onRecordClicked() {
+        if (exporting) return
+
+        if (audioRecorder.isRecording) {
+            stopRecordingInternal()
+            updateUi()
+            return
+        }
+
+        if (!canRecordNow()) {
+            setErrorStatus("Starte zuerst das Mikrofon oder öffne Musik, dann tippe auf Aufnahme.")
+            return
+        }
+
+        customStatus = null
+        audioRecorder.start(activeSampleRate)
+        recordingUiActive = true
+        lastRecUiAt = 0L
+        updateUi()
+    }
+
+    private fun stopRecordingInternal() {
+        if (audioRecorder.isRecording) audioRecorder.stop()
+        recordingUiActive = false
+    }
+
+    private fun onExportClicked() {
+        if (exporting || audioRecorder.isRecording || !audioRecorder.hasRecording) return
+
+        val audio = audioRecorder.copyAudio()
+        val sampleRate = audioRecorder.sampleRate
+        if (audio.isEmpty() || sampleRate <= 0) return
+
+        customStatus = null
+        exporting = true
+        exportProgress = 0f
+        updateUi()
+
+        Thread({
+            val result = VideoExport.export(applicationContext, audio, sampleRate) { progress ->
+                runOnUiThread { onExportProgress(progress) }
+            }
+            runOnUiThread { onExportFinished(result) }
+        }, "PulseScopeExport").start()
+    }
+
+    private fun onExportProgress(progress: Float) {
+        if (!exporting) return
+        val clamped = progress.coerceIn(0f, 1f)
+        if (clamped - exportProgress < 0.005f && clamped < 1f) return
+        exportProgress = clamped
+        val percent = (clamped * 100f).roundToInt().coerceIn(0, 100)
+        statusText.text = "Video wird gerendert … $percent %"
+        exportButton.text = "Export läuft … $percent %"
+    }
+
+    private fun onExportFinished(result: VideoExport.Result) {
+        exporting = false
+        exportProgress = 1f
+        customStatus = result.message
+        if (result.ok) {
+            Toast.makeText(this, "Video gespeichert: ${result.fileName}", Toast.LENGTH_LONG).show()
+        }
+        updateUi()
+    }
+
     private fun formatTime(milliseconds: Long): String {
-        val totalSeconds = (milliseconds.coerceAtLeast(0L) / 1000L)
-        val minutes = totalSeconds / 60L
-        val seconds = totalSeconds % 60L
-        return "$minutes:${seconds.toString().padStart(2, '0')}"
+        val totalTenths = (milliseconds.coerceAtLeast(0L) / 100L)
+        val minutes = totalTenths / 600L
+        val seconds = (totalTenths / 10L) % 60L
+        val tenths = totalTenths % 10L
+        return "$minutes:${seconds.toString().padStart(2, '0')}.$tenths"
     }
 
     private fun dp(value: Int): Int =
