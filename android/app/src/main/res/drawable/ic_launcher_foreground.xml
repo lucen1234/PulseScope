@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rounded logo tile with the cyan-to-violet gradient. -->
+    <path android:pathData="M34,30h40a12,12 0 0 1 12,12v24a12,12 0 0 1 -12,12h-40a12,12 0 0 1 -12,-12v-24a12,12 0 0 1 12,-12z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="22"
+                android:startY="30"
+                android:endX="86"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF2AE5FF" />
+                <item android:offset="1.0" android:color="#FF8B5CFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Equalizer bars. -->
+    <path android:fillColor="#FF05091A" android:pathData="M38,48h5v12h-5z" />
+    <path android:fillColor="#FF05091A" android:pathData="M47,38h5v32h-5z" />
+    <path android:fillColor="#FF05091A" android:pathData="M56,43h5v22h-5z" />
+    <path android:fillColor="#FF05091A" android:pathData="M65,50h5v10h-5z" />
+</vector>
