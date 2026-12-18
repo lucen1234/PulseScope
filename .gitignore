@@ -1,0 +1,18 @@
+# Build output
+build/
+cmake-build-*/
+*.user
+
+# Local build helpers (not part of the project)
+.tools/
+.sysroot/
+third_party/
+
+# Fonts are downloaded by CMake if missing
+assets/fonts/*.ttf
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
